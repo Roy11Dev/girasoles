@@ -29,14 +29,35 @@ const VIEW = `
 uniform mat3 uRot; uniform vec2 uScale; uniform float uT;
 vec4 project(vec3 v) { float f = 2100. / (2100. - v.z); return vec4(v.x * uScale.x * f, -v.y * uScale.y * f, -v.z / 800., 1.); }
 `;
+// Sobre y carta. uO = segundos desde que se tocó (-1: cerrado)
+const CARTA = `
+uniform vec3 uCard; uniform vec2 uCardSize; uniform float uTilt, uO;
+vec3 envelope(vec3 l) {
+  float c = cos(uTilt), s = sin(uTilt); vec3 w = vec3(l.x * c - l.y * s, l.x * s + l.y * c, l.z) + uCard;
+  w.z += 45. * smoothstep(0., .6, uO); return uRot * w;
+}
+vec3 letter(vec2 q) {
+  float out_ = smoothstep(.75, 1.65, uO), near = smoothstep(1.55, 2.75, uO);
+  vec3 a = envelope(vec3(q * uCardSize * vec2(.90, .88) + vec2(0., 2. - out_ * uCardSize.y * .92), .8));
+  vec3 b = vec3(q.x * 366., q.y * 255. - 80., 235. + 14. * cos(q.x * 3.)); b.y += 4. * sin(uO * 1.1) + q.x * 12. * sin(uO * .7);
+  return mix(a, b, near);
+}
+`;
+const FUEGO = `
+float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
+  return mix(mix(hash(i), hash(i + vec2(1., 0.)), f.x), mix(hash(i + vec2(0., 1.)), hash(i + 1.), f.x), f.y); }
+// Los puntos con field < burn ya se quemaron
+float field(vec2 u, float s) { return (1. - u.y) * .74 + .10 * abs(u.x - .5) + .22 * noise(u * vec2(5., 2.6) + s) + .10 * noise(u * vec2(17., 13.) + s); }
+float burn(float o, float s) { return s < 5. ? mix(-.05, 1.25, clamp((o - 7.6) / 3.2, 0., 1.)) : mix(-.05, 1.25, clamp((o - 8.6) / 2.6, 0., 1.)); }
+`;
 const FULL = `#version 300 es
 void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0., 1.); }`;
 
-const MESH_V = HEAD + VIEW + `
+const MESH_V = HEAD + VIEW + CARTA + `
 layout(location=0) in vec3 aP; layout(location=1) in float aBirth; layout(location=2) in vec3 aN; layout(location=3) in float aKind;
 layout(location=4) in vec4 aC; layout(location=5) in vec2 aPart; layout(location=6) in float aStart; layout(location=7) in vec2 aUV;
 uniform vec3 uCenter[9], uAxis[9], uDrift[11], uTie, uAlong; uniform float uDisc[9];
-out vec3 vN; out vec4 vC; out vec2 vUV; out float vBirth; flat out int vKind;
+out vec3 vN; out vec4 vC; out vec2 vUV; out float vBirth; flat out int vKind, vPart;
 vec3 spin(vec3 p, vec3 k, float a) { return p * cos(a) + cross(k, p) * sin(a) + k * dot(k, p) * (1. - cos(a)); }
 void main() {
   vec3 p = aP / 32., n = aN; int id = int(aPart.x), mode = int(aPart.y);
@@ -65,26 +86,50 @@ void main() {
     c.x += 24. * (sin(t * .6 + f) - sin(f));
     p += c; vBirth = s > 0. ? 0. : 1e6;
   }
-  vC = vec4(aC.rgb * 1.25, aC.a); vUV = aUV; vKind = int(aKind); vN = uRot * n;
-  gl_Position = project(uRot * p);
+  vC = vec4(aC.rgb * 1.25, aC.a); vUV = aUV; vKind = int(aKind); vN = uRot * n; vPart = -1; vec3 v;
+  if (mode == 4) {
+    vPart = id; float lift = 0.;
+    if (id == 1) { v = letter(aUV - .5); vN = mix(vN, vec3(-.25, -.2, .95), smoothstep(1.55, 2.75, uO)); vBirth = uO > .2 ? 0. : 1e6; }
+    else {
+      if (id == 2) p.z = 1.6;
+      if (id == 3) {                                 // la solapa gira sobre el borde de arriba
+        float a = 3.27 * smoothstep(.1, 1., uO), y = p.y + uCardSize.y * .5;
+        p.y = y * cos(a) - uCardSize.y * .5; p.z = 2.4 * max(cos(a), 0.) + y * sin(a); vN = uRot * vec3(0., -sin(a), cos(a));
+      }
+      v = envelope(p);
+    }
+  } else v = uRot * p;
+  gl_Position = project(v);
 }`;
 const GOUT = `
 layout(location=0) out vec4 oA; layout(location=1) out vec4 oN; layout(location=2) out vec4 oE;`;
-const MESH_F = HEAD + GOUT + `
-in vec3 vN; in vec4 vC; in vec2 vUV; in float vBirth; flat in int vKind;
-uniform float uT; uniform sampler2D uPaper, uNote;
+const MESH_F = HEAD + GOUT + FUEGO + `
+in vec3 vN; in vec4 vC; in vec2 vUV; in float vBirth; flat in int vKind, vPart;
+uniform float uT, uO; uniform sampler2D uPaper, uNote;
 void main() {
   float age = uT - vBirth - .28 * hash(floor(gl_FragCoord.xy / vec2(3., 5.)));   // aparece letra por letra
   if (age < 0.) discard;
   vec3 c = vC.rgb;
   if (vKind == 3) { vec4 t = texture(uPaper, vUV); if (t.a < .5) discard; c = t.rgb; }
-  if (vKind == 11 && vN.z > 0.) {                    // la dedicatoria se escribe de izquierda a derecha
-    vec3 t = texture(uNote, vUV).rgb; float line = vUV.y > .38 && vUV.x > .30 ? 1. : 0.;
-    c = mix(c, t, smoothstep(0., .06, (uT - 13.5 - line * .8) / 1. - vUV.x));
+  float glow = (vKind == 11 ? .12 : .55) * exp(-age * 4.);
+  if (vPart >= 0) {
+    vec2 at = vPart == 0 ? vec2(1., 0.) : vPart == 1 ? vec2(0., 2.) : vPart == 2 ? vec2(0.) : vN.z > 0. ? vec2(0., 1.) : vec2(1., 1.);
+    vec4 t = texture(uNote, (at + mix(vec2(.004), vec2(.996), vUV)) / vec2(2., 3.)); if (t.a < .5) discard;
+    c = t.rgb;
+    if (vPart == 1) {                                // la dedicatoria se escribe de izquierda a derecha
+      float line = vUV.y > .38 && vUV.x > .30 ? 1. : 0.;
+      c = mix(vec3(1., .969, .898), c, smoothstep(0., .06, (uO - 2.7 - line * .9) / 1.1 - vUV.x));
+    }
+    if (vPart == 3 && uO < 0.) glow += (.35 + .35 * sin(uT * 2.4)) * smoothstep(.17, .13, length((vUV - vec2(.5, .60)) * vec2(1.484, 1.)));
+    if (uO > 7.) {                                   // papel quemado: carbón y borde azul encendido
+      float s = vPart == 1 ? 3. : 9., d = field(vUV, s) - burn(uO, s); if (d < 0.) discard;
+      c = mix(c * vec3(.10, .12, .20), c, smoothstep(.02, .20, d));
+      float hot = exp(-d * d / .0009); c = mix(c, vec3(.35, .75, 1.2), hot); glow += hot;
+    }
   }
   vec3 n = normalize(vN); if (n.z < 0.) n = -n;
   oA = vec4(c / 1.25, float(vKind) / 255.); oN = vec4(n * .5 + .5, vC.a);
-  oE = vec4(vKind == 1 ? 0. : (vKind == 11 ? .12 : .55) * exp(-age * 4.), 0., 0., 1.);
+  oE = vec4(vKind == 1 ? 0. : glow, 0., 0., 1.);
 }`;
 const DUST_V = HEAD + VIEW + `
 layout(location=0) in vec3 aP; layout(location=1) in float aBirth; layout(location=3) in float aKind; layout(location=4) in vec4 aC; layout(location=6) in vec3 aSeed;
@@ -102,13 +147,21 @@ const DUST_F = HEAD + GOUT + `
 in vec3 vCol; flat in int vKind; in float vLight;
 void main() { oA = vec4(vCol / 1.25, float(vKind) / 255.); oN = vec4(.5, .5, 1., 0.); oE = vec4(vLight, 0., 0., 1.); }`;
 
-const FX_V = HEAD + VIEW + `
+const FX_V = HEAD + VIEW + CARTA + `
 layout(location=0) in vec4 aSpot; layout(location=1) in vec3 aInfo; uniform float uK;
 out vec2 vD; out float vLight, vStar, vArm;
 void main() {
   vec2 q = vec2(gl_VertexID & 1, (gl_VertexID >> 1) & 1) * 2. - 1.;
   vec3 p = aSpot.xyz; float light, half_; vStar = aInfo.x;
-  if (vStar > .5) {
+  bool fixed_ = false;
+  if (vStar > 2.5) {                                 // destello sobre el sello: invita a tocarlo
+    light = pow(.5 + .5 * cos(uT * 1.6), 6.) * step(uO, 0.) * smoothstep(14.5, 16., uT);
+    vArm = aSpot.w; half_ = vArm * 1.5; vLight = 2.2 * light; p = envelope(vec3(0., uCardSize.y * .10, 6.)); fixed_ = true;
+  } else if (vStar > 1.5) {                          // brasas azules que suben
+    float t = (uO - 7.7 - 3. * aInfo.y) / (1.1 + aInfo.z); vec3 b = letter(vec2(aSpot.x, .5 - aInfo.y));
+    p = b + vec3(30. * sin(t * 5. + aInfo.z * 40.) * t, -(90. + 130. * aInfo.z) * t, 10.); fixed_ = true;
+    vArm = aSpot.w * (1.2 - .6 * t); half_ = vArm * 2.5; vLight = t > 0. && t < 1. ? 2.4 * (1. - t) : 0.;
+  } else if (vStar > .5) {
     light = pow(.5 + .5 * cos(uT * (.7 + .9 * aInfo.y) + 6.283 * aInfo.z), 7.) * smoothstep(11.5, 13.5, uT);
     vArm = aSpot.w * (.45 + .55 * light); half_ = vArm * 1.5; vLight = 3. * light;
   } else {
@@ -117,23 +170,48 @@ void main() {
     vArm = aSpot.w * 1.2; half_ = vArm * 2.5; vLight = .75 * pow(sin(3.14159 * h), 1.5) * smoothstep(1., 5., uT);
   }
   half_ = max(half_, 2. / uK); vD = q * half_;
-  vec4 c = project(uRot * p + vec3(0., 0., 14.)); c.xy += q * half_ * uScale; 
+  vec4 c = project(fixed_ ? p : uRot * p + vec3(0., 0., 14.)); c.xy += q * half_ * uScale; 
   gl_Position = vLight < .02 ? vec4(3., 3., 0., 1.) : c;
 }`;
 const FX_F = HEAD + `
 in vec2 vD; in float vLight, vStar, vArm; uniform float uK; out vec4 o;
 void main() {
   vec2 d = vD; float r = dot(d, d), s; vec3 c;
-  if (vStar > .5) {
+  if (vStar > 1.5 && vStar < 2.5) { s = exp(-r / (vArm * vArm)); c = vec3(.16, .55, 1.); }
+  else if (vStar > .5) {
     float thin = max(1., .75 / uK), arm = .55 * vArm;
     s = exp(-pow(d.y / thin, 2.) - pow(d.x / arm, 2.)) + exp(-pow(d.x / thin, 2.) - pow(d.y / arm, 2.)) + .8 * exp(-r / 4.84);
-    c = vec3(1., .933, .8);
+    c = vStar > 2.5 ? vec3(.62, .82, 1.) : vec3(1., .933, .8);
   } else { float z = max(vArm, .75 / uK); s = exp(-r / (z * z)); c = vec3(1., .769, .376); }
   o = vec4(c * s * vLight * .25, 1.);
 }`;
 
+const FLAME_V = HEAD + VIEW + CARTA + `
+uniform float uWhich; out vec2 vU;
+void main() {
+  vU = mix(vec2(-.14, -.55), vec2(1.14, 1.06), vec2(gl_VertexID & 1, gl_VertexID >> 1));
+  vec3 v = uWhich < 5. ? letter(vU - .5) : envelope(vec3((vU - .5) * uCardSize, 4.));
+  v.z += 34.; gl_Position = project(v);
+}`;
+const FLAME_F = HEAD + FUEGO + `
+in vec2 vU; uniform float uO, uWhich; out vec4 o;
+void main() {
+  float b = burn(uO, uWhich), fire = 0.;
+  float tongue = .10 + .62 * pow(noise(vec2(vU.x * 8. + uWhich + .6 * sin(uO * 2.), uO * 2.6)), 1.6);   // altura de cada lengua
+  for (int i = 0; i < 14; i++) {                     // busca hacia abajo el borde que arde
+    float h = float(i) / 13., lick = noise(vec2(vU.x * 9. + uWhich, vU.y * 5. + uO * 3.4)) - .5;
+    vec2 q = vU + vec2(lick * .20 * h, h * tongue);
+    if (q.x < 0. || q.x > 1. || q.y < 0. || q.y > 1.) continue;
+    float d = field(q, uWhich) - b;
+    fire = max(fire, exp(-d * d / (d < 0. ? .00025 : .0026)) * pow(1. - h, 1.2));
+  }
+  fire *= .45 + .95 * noise(vec2(vU.x * 16., vU.y * 8. + uO * 6.));
+  vec3 c = mix(vec3(.02, .10, .85), vec3(.10, .50, 1.), smoothstep(.15, .75, fire)); c = mix(c, vec3(.75, .95, 1.), smoothstep(.85, 1.25, fire));
+  o = vec4(c * fire * 2.3 * .25, 1.);
+}`;
+
 const SHADE_F = HEAD + `
-uniform sampler2D uA, uN, uE, uZ, uFx, uMist; uniform vec2 uSize; uniform float uK, uT; out vec4 o;
+uniform sampler2D uA, uN, uE, uZ, uFx, uMist; uniform vec2 uSize; uniform float uK, uT; uniform vec4 uFire; out vec4 o;
 const vec3 L = vec3(-.7197, -.5198, .4598), KEY = vec3(1., .9255, .8039);
 const float STEP[10] = float[10](3., 6., 10., 15., 21., 28., 37., 48., 62., 78.);
 float depth(vec2 px) { float d = texelFetch(uZ, ivec2(clamp(px, vec2(0.), uSize - 1.)), 0).r; return d > .9999 ? -200. : (.5 - d) * 1600.; }
@@ -151,7 +229,7 @@ void main() {
   } else {
     vec4 nn = texelFetch(uN, at, 0); vec3 n = normalize(nn.xyz * 2. - 1.), albedo = a.rgb * 1.25;
     float z = depth(px), nook = nn.a, thin = kind == 1 ? 1. : kind == 3 ? .35 : kind == 5 ? .5 : kind == 6 ? .6 : 0.;
-    float gloss = kind == 1 ? .14 : kind == 2 ? .1 : kind == 3 ? .05 : kind == 5 ? .16 : kind == 6 ? .1 : .22;
+    float gloss = kind == 1 ? .14 : kind == 2 ? .1 : kind == 3 ? .05 : kind == 5 ? .16 : kind == 6 ? .1 : kind == 11 ? .04 : .22;
     float around = 0.;
     for (int i = 0; i < 12; i++) { float t = float(i) * 2.39996; around += max(depth(px + vec2(cos(t), sin(t)) * sqrt((float(i) + .5) / 12.) * 12. * uK), -160.); }
     nook *= 1. - .70 * smoothstep(0., 34., around / 12. - z);
@@ -161,16 +239,19 @@ void main() {
       if (up < 70.) dark = max(dark, clamp((up - 1.2) / (5. + .12 * s), 0., 1.));
     }
     float f = dot(n, L), lit = clamp((f + .12) / 1.12, 0., 1.) + .30 * thin * clamp(.35 - f, 0., 1.);
+    if (kind == 11) lit = max(lit, .46);
     vec2 q = (pos + vec2(35., 90.)) / vec2(330., 470.);
     if (kind == 11) { dark *= .35; nook = max(nook, .85); q *= .5; }
     float power = 1.34 * (.30 + .70 * exp(-.5 * pow(dot(q, q), 1.4))) * (1. - .78 * dark);
     float gleam = gloss * pow(clamp(dot(n, normalize(L + vec3(0., 0., 1.))), 0., 1.), 14.);
     vec3 light = lit * power * (.35 + .65 * nook) * KEY + .10 * nook * vec3(1., .839, .667)
       + .16 * nook * clamp(dot(n, normalize(vec3(.75, .15, .62))), 0., 1.) * vec3(.588, .667, .863);
+    vec3 to = vec3(uFire.xy - pos, uFire.z - z); float far = length(to);   // el fuego azul ilumina las flores
+    light += uFire.w * (kind == 11 ? .22 : 1.) * (.25 + .75 * clamp(dot(n, to / far), 0., 1.)) * exp(-far * far / 52000.) * vec3(.10, .42, 1.25);
     color = albedo * light + gleam * power * nook * KEY + albedo * texelFetch(uE, at, 0).r * 1.6;
   }
-  vec3 fx = texelFetch(uFx, at, 0).rgb * 4.; color += fx;
-  if (fx.r > .35) kind = fx.b / fx.r > .6 ? 9 : 8;
+  vec3 fx = texelFetch(uFx, at, 0).rgb * 4.; if (fx.b > fx.r * 1.45) color *= 1. - min(.88, fx.b * .7); color += fx;
+  if (fx.b > .30 && fx.b > fx.r * 1.45) kind = 12; else if (fx.r > .35) kind = fx.b / fx.r > .6 ? 9 : 8;
   o = vec4(ENC(color), float(kind) / 255.);
 }`;
 
@@ -204,7 +285,8 @@ vec3 expose(vec3 c) {
   float p = max(max(c.r, max(c.g, c.b)), 1e-6), s = p > .75 ? 1. - .25 * exp(-(p - .75) / .25) : p;
   c *= s / p; return c + (s - c) * .6 * smoothstep(.85, 2.2, p);
 }
-vec3 glow(vec2 uv) { vec3 a = texture(uB1, uv).rgb, b = texture(uB2, uv).rgb; return max((DEC(a) * .30 + DEC(b) * .13) * vec3(1., .82, .56) - .003, 0.); }
+vec3 glow(vec2 uv) { vec3 a = texture(uB1, uv).rgb, b = texture(uB2, uv).rgb; vec3 g = DEC(a) * .30 + DEC(b) * .13;
+  return max(g * mix(vec3(1., .82, .56), vec3(.8, 1., 1.35), smoothstep(1., 1.7, g.b / max(g.r, 1e-3))) - .003, 0.); }
 `;
 const CELL_F = HEAD + GLOW + `
 uniform sampler2D uS, uAvg, uShape; uniform usampler2D uWords; uniform vec2 uGrid; uniform int uEdges;
@@ -258,7 +340,7 @@ void main() {
 /* ---------- utilidades WebGL ---------- */
 const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' });
 const respaldo = () => {
-  const img = new Image(); img.src = 'respaldo.png'; img.className = 'respaldo'; img.alt = 'Ramo de girasoles dibujado con letras';
+  const img = new Image(); img.src = 'respaldo.png?v=3'; img.className = 'respaldo'; img.alt = 'Ramo de girasoles dibujado con letras';
   canvas.replaceWith(img);
 };
 function program(vs, fs) {
@@ -301,11 +383,12 @@ async function picture(url, filter) {
 }
 
 async function main() {
-  const [meta, bin] = await Promise.all([fetch('flor.json').then(r => r.json()), fetch('flor.bin').then(r => r.arrayBuffer())]);
-  const paper = await picture('papel.webp', gl.LINEAR), mist = await picture('niebla.webp', gl.LINEAR), note = await picture('tarjeta.webp', gl.LINEAR);
+  const [meta, bin] = await Promise.all([fetch('flor.json?v=3').then(r => r.json()), fetch('flor.bin?v=3').then(r => r.arrayBuffer())]);
+  const paper = await picture('papel.webp?v=3', gl.LINEAR), mist = await picture('niebla.webp?v=3', gl.LINEAR), note = await picture('carta.webp?v=3', gl.LINEAR);
   gl.bindTexture(gl.TEXTURE_2D, paper); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.bindTexture(gl.TEXTURE_2D, note); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   const P = {
-    mesh: program(MESH_V, MESH_F), dust: program(DUST_V, DUST_F), fx: program(FX_V, FX_F), shade: program(FULL, SHADE_F),
+    mesh: program(MESH_V, MESH_F), dust: program(DUST_V, DUST_F), fx: program(FX_V, FX_F), flame: program(FLAME_V, FLAME_F), shade: program(FULL, SHADE_F),
     bright: program(FULL, BRIGHT_F), blur: program(FULL, BLUR_F), avg: program(FULL, AVG_F), cell: program(FULL, CELL_F), final: program(FULL, FINAL_F),
   };
 
@@ -327,9 +410,13 @@ async function main() {
   const view = new DataView(bin), dust = new DataView(new ArrayBuffer(PARTICLES * 28));
   for (let i = 0; i < PARTICLES;) {
     const v = Math.floor(Math.random() * meta.count) * 24, mode = view.getUint8(v + 17), kind = view.getUint8(v + 11);
-    if (mode === 3 || (mode === 2 && view.getInt16(v + 2, true) < -8000)) continue;
+    if (mode === 3 || (mode === 4 && view.getUint8(v + 16) === 1) || (mode === 2 && view.getInt16(v + 2, true) < -8000)) continue;
     const o = i++ * 28;
     for (let k = 0; k < 6; k += 2) dust.setInt16(o + k, view.getInt16(v + k, true), true);
+    if (mode === 4) {
+      const x = view.getInt16(v, true) / 32, y = view.getInt16(v + 2, true) / 32, c = Math.cos(meta.cardTilt), s = Math.sin(meta.cardTilt);
+      [x * c - y * s, x * s + y * c, 2].forEach((q, k) => dust.setInt16(o + 2 * k, (q + meta.card[k]) * 32, true));
+    }
     dust.setFloat32(o + 8, mode === 1 ? view.getUint16(v + 18, true) / 1000 + .7 : view.getUint16(v + 6, true) / 1000 + .15, true);
     for (let k = 0; k < 3; k++) { dust.setUint8(o + 12 + k, mode === 2 ? [190, 174, 147][k] : view.getUint8(v + 12 + k)); dust.setFloat32(o + 16 + 4 * k, Math.random(), true); }
     dust.setUint8(o + 6, kind);
@@ -340,6 +427,8 @@ async function main() {
   /* destellos y polvo */
   const spots = [];
   for (const [list, star] of [[meta.sparkles, 1], [meta.motes, 0]]) for (let i = 0; i < list.length; i += 4) spots.push(...list.slice(i, i + 4), star, Math.random(), Math.random());
+  for (let i = 0; i < 110; i++) spots.push(Math.random() - .5, 0, 0, 1.4 + 2 * Math.random(), 2, Math.random(), Math.random());
+  spots.push(0, 0, 0, 30, 3, 0, 0);
   const fxVao = gl.createVertexArray(), fxCount = spots.length / 7; gl.bindVertexArray(fxVao); buffer(gl.ARRAY_BUFFER, new Float32Array(spots));
   attr(0, 4, gl.FLOAT, false, 28, 0); attr(1, 3, gl.FLOAT, false, 28, 16); gl.vertexAttribDivisor(0, 1); gl.vertexAttribDivisor(1, 1);
   const emptyVao = gl.createVertexArray();
@@ -347,12 +436,13 @@ async function main() {
   use(P.mesh);
   for (const [name, list] of [['uCenter', meta.centers], ['uAxis', meta.axes], ['uDrift', meta.drift], ['uTie', meta.tie], ['uAlong', meta.along]]) gl.uniform3fv(P.mesh.u[name], list);
   gl.uniform1fv(P.mesh.u.uDisc, meta.discs);
+  for (const p of [P.mesh, P.fx, P.flame]) { use(p); gl.uniform3fv(p.u.uCard, meta.card); gl.uniform2fv(p.u.uCardSize, meta.cardSize); gl.uniform1f(p.u.uTilt, meta.cardTilt); }
 
   /* alfabeto: el índice 0 es el espacio, luego los signos de borde, luego el resto */
   const chars = [' ', ...meta.edge]; for (const c of meta.words.join('')) if (!chars.includes(c)) chars.push(c);
-  const words = new Uint8Array(32 * 12);
+  const words = new Uint8Array(32 * 13);
   meta.words.forEach((w, k) => { [...w].forEach((c, i) => { words[k * 32 + i] = chars.indexOf(c); }); words[k * 32 + 31] = w.length; });
-  const wordTex = texture(32, 12, { inner: gl.R8UI, format: gl.RED_INTEGER, data: words });
+  const wordTex = texture(32, 13, { inner: gl.R8UI, format: gl.RED_INTEGER, data: words });
   const FONT = '"DejaVu Sans Mono", Menlo, Consolas, "Roboto Mono", "Courier New", monospace';
   function glyphs(cw, ch) {
     const draw = (w, h) => {
@@ -395,17 +485,34 @@ async function main() {
   resize();
   let pending = 0; addEventListener('resize', () => { clearTimeout(pending); pending = setTimeout(resize, 120); });
 
-  /* giro con el dedo o el ratón */
-  let yaw = -2 * Math.PI, pitch = 0, vy = 0, vp = 0, held = null, px = 0, py = 0, auto = 1, idle = 9, sway = 0;
-  canvas.addEventListener('pointerdown', e => { if (held !== null) return; held = e.pointerId; canvas.setPointerCapture(held); px = e.clientX; py = e.clientY; vy = vp = 0; canvas.classList.add('girando'); });
+  /* giro con el dedo o el ratón; un toque sobre el sobre lo abre */
+  let yaw = -2 * Math.PI, pitch = 0, vy = 0, vp = 0, held = null, px = 0, py = 0, auto = 1, idle = 9, sway = 0, O = -1, moved = 0, facing = false;
+  function overLetter(x, y) {
+    if (O >= 0 || T < BUILD) return false;
+    const c = Math.cos(meta.cardTilt), s = Math.sin(meta.cardTilt), cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    if (cy * cp < .2) return false;
+    const dpr = canvas.width / innerWidth, unit = Math.min(S.W / VIEW_W, S.H / VIEW_H) / dpr, xs = [], ys = [];
+    for (const [i, j] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const lx = i * meta.cardSize[0] / 2, ly = j * meta.cardSize[1] / 2, wx = lx * c - ly * s + meta.card[0], wy = lx * s + ly * c + meta.card[1], wz = meta.card[2];
+      const vx = wx * cy + wz * sy, z = -wx * sy + wz * cy, vy_ = wy * cp + z * sp, f = 2100 / (2100 + wy * sp - z * cp);
+      xs.push(innerWidth / 2 + vx * f * unit); ys.push(innerHeight / 2 + vy_ * f * unit);
+    }
+    return x > Math.min(...xs) - 10 && x < Math.max(...xs) + 10 && y > Math.min(...ys) - 10 && y < Math.max(...ys) + 10;
+  }
+  const abrir = () => { O = 0; facing = true; vy = vp = 0; canvas.style.cursor = ''; };
+  addEventListener('keydown', e => { if (e.key === 'Enter' && O < 0 && T >= BUILD) abrir(); });
+  canvas.addEventListener('pointerdown', e => { if (held !== null) return; held = e.pointerId; canvas.setPointerCapture(held); px = e.clientX; py = e.clientY; vy = vp = 0; moved = 0; canvas.classList.add('girando'); });
   canvas.addEventListener('pointermove', e => {
+    if (held === null) canvas.style.cursor = overLetter(e.clientX, e.clientY) ? 'pointer' : '';
     if (e.pointerId !== held) return;
+    moved += Math.hypot(e.clientX - px, e.clientY - py); if (moved < 7) { px = e.clientX; py = e.clientY; return; }
+    facing = false;
     const f = 2 * Math.PI / Math.min(innerWidth, 700), dx = (e.clientX - px) * f, dy = (e.clientY - py) * f * .6;
     px = e.clientX; py = e.clientY; yaw += dx; pitch = Math.max(-1.35, Math.min(1.35, pitch + dy));
     vy = vy * .6 + dx * 60 * .4; vp = vp * .6 + dy * 60 * .4; idle = 0;
   });
   const release = e => { if (e.pointerId !== held) return; held = null; idle = 0; canvas.classList.remove('girando'); };
-  canvas.addEventListener('pointerup', release); canvas.addEventListener('pointercancel', release);
+  canvas.addEventListener('pointerup', e => { const tap = e.pointerId === held && moved < 7; release(e); if (tap && overLetter(e.clientX, e.clientY)) abrir(); }); canvas.addEventListener('pointercancel', release);
 
   /* cuadro */
   let T = 0, before = 0, slow = 0, frames = 0;
@@ -415,10 +522,14 @@ async function main() {
       idle += dt; yaw += vy * dt; pitch = Math.max(-1.35, Math.min(1.35, pitch + vp * dt)); vy *= Math.exp(-2.2 * dt); vp *= Math.exp(-3 * dt);
       if (idle > 3) pitch *= Math.exp(-.5 * dt);
     } else if (now - (frame.last || 0) > 0) { vy *= Math.exp(-8 * dt); vp *= Math.exp(-8 * dt); }
+    if (O >= 0) {
+      O += dt; if (O < 11.5) idle = 0;
+      if (facing && O < 4) { const home = Math.round(yaw / (2 * Math.PI)) * 2 * Math.PI, e = 1 - Math.exp(-3 * dt); yaw += (home - yaw) * e; pitch -= pitch * e; }
+    }
     auto += ((held === null && idle > 2.5 ? 1 : 0) - auto) * Math.min(1, dt * 2);
     if (T < BUILD) yaw += auto * dt * 4 * Math.PI / BUILD * (1 - T / BUILD);         // una vuelta completa mientras se arma
     else { sway += dt * auto; yaw += auto * dt * .20 * Math.cos(sway * .45); }        // luego se mece suavemente
-    if (prueba) { T = prueba.t; yaw = prueba.yaw; pitch = prueba.pitch || 0; }
+    if (prueba) { T = prueba.t; yaw = prueba.yaw; pitch = prueba.pitch || 0; O = prueba.o ?? -1; }
     render();
     if (gap < .2 && ++frames > 20 && coarse < 3) { slow = slow * .95 + gap * .05; if (frames > 80 && slow > .034) { coarse++; frames = 0; slow = 0; resize(); } }
     if (!prueba) requestAnimationFrame(frame);
@@ -426,7 +537,7 @@ async function main() {
   function render() {
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
     const rot = [cy, -sy * sp, -sy * cp, 0, cp, -sp, sy, cy * sp, cy * cp], scale = [2 * S.k / S.w, 2 * S.ky / S.h];
-    const camera = u => { gl.uniformMatrix3fv(u.uRot, false, rot); gl.uniform2fv(u.uScale, scale); gl.uniform1f(u.uT, T); };
+    const camera = u => { gl.uniformMatrix3fv(u.uRot, false, rot); gl.uniform2fv(u.uScale, scale); gl.uniform1f(u.uT, T); if (u.uO) gl.uniform1f(u.uO, O); };
     let u;
     gl.disable(gl.BLEND); gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.depthFunc(gl.LESS);
     bindTo(S.fG); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -435,9 +546,13 @@ async function main() {
 
     bindTo(S.fFx); gl.clear(gl.COLOR_BUFFER_BIT); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     u = use(P.fx); camera(u); gl.uniform1f(u.uK, S.k); gl.bindVertexArray(fxVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, fxCount);
-    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.bindVertexArray(emptyVao);
+    gl.bindVertexArray(emptyVao);
+    if (O > 7.4 && O < 11.6) for (const which of [3, 9]) { u = use(P.flame); camera(u); gl.uniform1f(u.uWhich, which); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
 
-    bindTo(S.fL); u = use(P.shade, { uA: S.A, uN: S.N, uE: S.E, uZ: S.Z, uFx: S.Fx, uMist: mist }); gl.uniform2f(u.uSize, S.w, S.h); gl.uniform1f(u.uK, S.k); gl.uniform1f(u.uT, T); quad();
+    bindTo(S.fL); u = use(P.shade, { uA: S.A, uN: S.N, uE: S.E, uZ: S.Z, uFx: S.Fx, uMist: mist }); gl.uniform2f(u.uSize, S.w, S.h); gl.uniform1f(u.uK, S.k); gl.uniform1f(u.uT, T);
+    const step = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }, heat = step(7.5, 8.4, O) * (1 - step(10.2, 11.4, O));
+    gl.uniform4f(u.uFire, 0, 60 - 260 * step(7.6, 10.8, O), 200, heat * (1.15 + .25 * Math.sin(O * 23) + .2 * Math.sin(O * 37))); quad();
     bindTo(S.f0); use(P.bright, { uS: S.L }); quad();
     const blur = (from, to, sigma) => {
       bindTo(S.fT); u = use(P.blur, { uS: from }); gl.uniform1f(u.uSigma, sigma); gl.uniform2f(u.uDir, 1, 0); quad();
