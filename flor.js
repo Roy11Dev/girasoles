@@ -49,7 +49,7 @@ float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f)
 // Los puntos con field < burn ya se quemaron
 float field(vec2 u, float s) { return (1. - u.y) * .74 + .10 * abs(u.x - .5) + .22 * noise(u * vec2(5., 2.6) + s) + .10 * noise(u * vec2(17., 13.) + s); }
 // primero arde el sobre (s = 9), al final la nota (s = 3)
-float burn(float o, float s) { return mix(-.25, 1.25, clamp(s < 5. ? (o - 6.2) / 3.6 : (o - 1.6) / 2.1, 0., 1.)); }
+float burn(float o, float s) { return mix(-.25, 1.25, clamp(s < 5. ? (o - 3.8) / 3.6 : (o - 1.6) / 2.1, 0., 1.)); }
 `;
 const FULL = `#version 300 es
 void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0., 1.); }`;
@@ -159,7 +159,7 @@ void main() {
     light = pow(.5 + .5 * cos(uT * 1.6), 6.) * step(uO, 0.) * smoothstep(14.5, 16., uT);
     vArm = aSpot.w; half_ = vArm * 1.5; vLight = 2.2 * light; p = envelope(vec3(0., uCardSize.y * .10, 6.)); fixed_ = true;
   } else if (vStar > 1.5) {                          // brasas azules que suben
-    float t = (uO - 6.8 - 2.7 * aInfo.y) / (1.1 + aInfo.z); vec3 b = letter(vec2(aSpot.x, .5 - aInfo.y));
+    float t = (uO - 4.4 - 2.7 * aInfo.y) / (1.1 + aInfo.z); vec3 b = letter(vec2(aSpot.x, .5 - aInfo.y));
     p = b + vec3(30. * sin(t * 5. + aInfo.z * 40.) * t, -(90. + 130. * aInfo.z) * t, 10.); fixed_ = true;
     vArm = aSpot.w * (1.2 - .6 * t); half_ = vArm * 2.5; vLight = t > 0. && t < 1. ? 2.4 * (1. - t) : 0.;
   } else if (vStar > .5) {
@@ -341,7 +341,7 @@ void main() {
 /* ---------- utilidades WebGL ---------- */
 const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, powerPreference: 'high-performance' });
 const respaldo = () => {
-  const img = new Image(); img.src = 'respaldo.png?v=4'; img.className = 'respaldo'; img.alt = 'Ramo de girasoles dibujado con letras';
+  const img = new Image(); img.src = 'respaldo.png?v=5'; img.className = 'respaldo'; img.alt = 'Ramo de girasoles dibujado con letras';
   canvas.replaceWith(img);
 };
 function program(vs, fs) {
@@ -384,8 +384,8 @@ async function picture(url, filter) {
 }
 
 async function main() {
-  const [meta, bin] = await Promise.all([fetch('flor.json?v=4').then(r => r.json()), fetch('flor.bin?v=4').then(r => r.arrayBuffer())]);
-  const paper = await picture('papel.webp?v=4', gl.LINEAR), mist = await picture('niebla.webp?v=4', gl.LINEAR), note = await picture('carta.webp?v=4', gl.LINEAR);
+  const [meta, bin] = await Promise.all([fetch('flor.json?v=5').then(r => r.json()), fetch('flor.bin?v=5').then(r => r.arrayBuffer())]);
+  const paper = await picture('papel.webp?v=5', gl.LINEAR), mist = await picture('niebla.webp?v=5', gl.LINEAR), note = await picture('carta.webp?v=5', gl.LINEAR);
   gl.bindTexture(gl.TEXTURE_2D, paper); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
   gl.bindTexture(gl.TEXTURE_2D, note); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   const P = {
@@ -524,7 +524,7 @@ async function main() {
       if (idle > 3) pitch *= Math.exp(-.5 * dt);
     } else if (now - (frame.last || 0) > 0) { vy *= Math.exp(-8 * dt); vp *= Math.exp(-8 * dt); }
     if (O >= 0) {
-      O += dt; if (O < 10.4) idle = 0;
+      O += dt; if (O < 8) idle = 0;
       if (facing && O < 4) { const home = Math.round(yaw / (2 * Math.PI)) * 2 * Math.PI, e = 1 - Math.exp(-3 * dt); yaw += (home - yaw) * e; pitch -= pitch * e; }
     }
     auto += ((held === null && idle > 2.5 ? 1 : 0) - auto) * Math.min(1, dt * 2);
@@ -548,13 +548,13 @@ async function main() {
     bindTo(S.fFx); gl.clear(gl.COLOR_BUFFER_BIT); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
     u = use(P.fx); camera(u); gl.uniform1f(u.uK, S.k); gl.bindVertexArray(fxVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, fxCount);
     gl.bindVertexArray(emptyVao);
-    for (const [which, from, to] of [[9, 1.6, 4.2], [3, 6.2, 10.6]]) if (O > from && O < to) { u = use(P.flame); camera(u); gl.uniform1f(u.uWhich, which); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+    for (const [which, from, to] of [[9, 1.6, 4.2], [3, 3.8, 8.2]]) if (O > from && O < to) { u = use(P.flame); camera(u); gl.uniform1f(u.uWhich, which); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST);
 
     bindTo(S.fL); u = use(P.shade, { uA: S.A, uN: S.N, uE: S.E, uZ: S.Z, uFx: S.Fx, uMist: mist }); gl.uniform2f(u.uSize, S.w, S.h); gl.uniform1f(u.uK, S.k); gl.uniform1f(u.uT, T);
     const step = (a, b, x) => { x = Math.max(0, Math.min(1, (x - a) / (b - a))); return x * x * (3 - 2 * x); }, flicker = 1.15 + .25 * Math.sin(O * 23) + .2 * Math.sin(O * 37);
-    if (O < 5) gl.uniform4f(u.uFire, 13, 30, 170, .6 * step(1.8, 2.3, O) * (1 - step(3, 3.8, O)) * flicker);
-    else gl.uniform4f(u.uFire, 0, 60 - 260 * step(6.7, 9.8, O), 200, step(6.5, 7.3, O) * (1 - step(9.2, 10.2, O)) * flicker); quad();
+    if (O < 3.9) gl.uniform4f(u.uFire, 13, 30, 170, .6 * step(1.8, 2.3, O) * (1 - step(3, 3.8, O)) * flicker);
+    else gl.uniform4f(u.uFire, 0, 60 - 260 * step(4.3, 7.4, O), 200, step(4.1, 4.9, O) * (1 - step(6.8, 7.8, O)) * flicker); quad();
     bindTo(S.f0); use(P.bright, { uS: S.L }); quad();
     const blur = (from, to, sigma) => {
       bindTo(S.fT); u = use(P.blur, { uS: from }); gl.uniform1f(u.uSigma, sigma); gl.uniform2f(u.uDir, 1, 0); quad();
